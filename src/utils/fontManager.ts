@@ -55,6 +55,8 @@ export interface FontEmbeddingInspection {
   warning?: string;
   familyName?: string;
   styleName?: string;
+  postscriptName?: string;
+  isCFF?: boolean;
   fsType?: number;
 }
 
@@ -85,6 +87,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
   let os2Length = 0;
   let nameOffset = 0;
   let nameLength = 0;
+  let hasCffTable = false;
 
   for (let i = 0; i < numTables; i++) {
     const rec = 12 + i * 16;
@@ -103,11 +106,16 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
     } else if (tag === 'name') {
       nameOffset = offset;
       nameLength = length;
+    } else if (tag === 'CFF ' || tag === 'CFF2') {
+      hasCffTable = true;
     }
   }
 
+  const isCFF = sfVersion === 0x4f54544f || hasCffTable;
+
   let familyName: string | undefined;
   let styleName: string | undefined;
+  let postscriptName: string | undefined;
 
   if (nameOffset > 0 && nameLength >= 6 && nameOffset + nameLength <= bytes.length) {
     try {
@@ -121,7 +129,10 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         const nameID = view.getUint16(nr + 6, false);
         const len = view.getUint16(nr + 8, false);
         const off = view.getUint16(nr + 10, false);
-        if ((nameID === 1 || nameID === 2 || nameID === 16) && strBase + off + len <= bytes.length) {
+        if (
+          (nameID === 1 || nameID === 2 || nameID === 6 || nameID === 16) &&
+          strBase + off + len <= bytes.length
+        ) {
           const slice = bytes.subarray(strBase + off, strBase + off + len);
           let decoded = '';
           if (platformID === 3 || platformID === 0) {
@@ -137,6 +148,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
               familyName = decoded;
             } else if (nameID === 2 && !styleName) {
               styleName = decoded;
+            } else if (nameID === 6 && !postscriptName) {
+              postscriptName = decoded.replace(/[^A-Za-z0-9_-]/g, '');
             }
           }
         }
@@ -158,6 +171,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         fsType,
         familyName,
         styleName,
+        postscriptName,
+        isCFF,
         warning:
           'Font license restricts PDF embedding (OS/2 fsType Restricted License). A fallback PDF font will be used on export.',
       };
@@ -169,6 +184,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         fsType,
         familyName,
         styleName,
+        postscriptName,
+        isCFF,
         warning:
           'Font is marked bitmap-embedding only (OS/2 fsType 0x0200) and cannot be embedded as outlines in PDF.',
       };
@@ -180,6 +197,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         fsType,
         familyName,
         styleName,
+        postscriptName,
+        isCFF,
         warning:
           'Font disallows subsetting (full font will be embedded in PDF).',
       };
@@ -190,6 +209,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
       fsType,
       familyName,
       styleName,
+      postscriptName,
+      isCFF,
     };
   }
 
@@ -197,6 +218,8 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
     embeddable: true,
     familyName,
     styleName,
+    postscriptName,
+    isCFF,
   };
 }
 

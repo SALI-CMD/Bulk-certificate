@@ -15,6 +15,7 @@ import {
   type FontBytesLookup,
   type PreparedBackgroundInput,
   embedPreparedBackground,
+  ensureFontFile2Length1,
   renderCertificatePageCore,
   runBulkExportCore,
 } from './pdfRendererCore';
@@ -197,6 +198,7 @@ export async function generateSingleCertificatePdf(
     createMainThreadFontLookup(),
   );
 
+  ensureFontFile2Length1(pdfDoc);
   return { bytes: await pdfDoc.save(), warnings };
 }
 

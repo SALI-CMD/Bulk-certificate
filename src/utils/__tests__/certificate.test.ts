@@ -146,13 +146,19 @@ describe('Automatic file naming & deduplication', () => {
 });
 
 describe('Font embedding permission inspection', () => {
-  it('flags restricted license fsType=0x0002 as non-embeddable', () => {
+  it('flags restricted license fsType=0x0002 as non-embeddable and detects CFF vs TTF', () => {
     const restricted = inspectFontEmbedding(makeFakeSfntWithFsType(0x0002));
     expect(restricted.embeddable).toBe(false);
+    expect(restricted.isCFF).toBe(false);
     expect(restricted.warning).toBeTruthy();
 
     const editable = inspectFontEmbedding(makeFakeSfntWithFsType(0x0008));
     expect(editable.embeddable).toBe(true);
+    expect(editable.isCFF).toBe(false);
+
+    const otf = makeFakeSfntWithFsType(0x0008);
+    new DataView(otf.buffer).setUint32(0, 0x4f54544f, false); // 'OTTO'
+    expect(inspectFontEmbedding(otf).isCFF).toBe(true);
   });
 });
 

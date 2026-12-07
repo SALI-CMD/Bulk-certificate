@@ -1,7 +1,10 @@
 import {
+  PDFDict,
   PDFDocument,
   PDFFont,
   PDFImage,
+  PDFName,
+  PDFNumber,
   PDFPage,
   degrees,
   rgb,
@@ -17,7 +20,10 @@ import type {
   RecipientOverridesMap,
   TextLayer,
 } from '../types';
-import { getStandardPdfFallback } from './fontManager';
+import {
+  getStandardPdfFallback,
+  inspectFontEmbedding,
+} from './fontManager';
 import { buildCertificateFilename } from './filenameUtils';
 import {
   hexToRgb,
@@ -47,6 +53,25 @@ interface FontCacheEntry {
   warning?: string;
 }
 
+export function ensureFontFile2Length1(pdfDoc: PDFDocument): void {
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFDict)) continue;
+    const type = obj.get(PDFName.of('Type'));
+    if (type?.toString() !== '/FontDescriptor') continue;
+    const ff2Ref = obj.get(PDFName.of('FontFile2'));
+    if (!ff2Ref) continue;
+    const ff2 = pdfDoc.context.lookup(ff2Ref) as
+      | { dict?: PDFDict; getUnencodedContents?: () => Uint8Array }
+      | undefined;
+    if (ff2?.dict && typeof ff2.getUnencodedContents === 'function') {
+      if (!ff2.dict.has(PDFName.of('Length1'))) {
+        const rawLen = ff2.getUnencodedContents().length;
+        ff2.dict.set(PDFName.of('Length1'), PDFNumber.of(rawLen));
+      }
+    }
+  }
+}
+
 async function getOrEmbedFont(
   pdfDoc: PDFDocument,
   cache: Map<string, FontCacheEntry>,
@@ -62,8 +87,13 @@ async function getOrEmbedFont(
 
   if (resolved.bytes) {
     try {
+      const inspection = inspectFontEmbedding(resolved.bytes);
+      // @pdf-lib/fontkit's TTF subsetter corrupts modern/variable TTF fonts (e.g. Inter24pt-Bold)
+      // causing Adobe Acrobat "Cannot extract the embedded font". Embed full TTF when !isCFF.
+      const shouldSubset = inspection.isCFF ? !resolved.noSubsetting : false;
       const pdfFont = await pdfDoc.embedFont(resolved.bytes, {
-        subset: !resolved.noSubsetting,
+        subset: shouldSubset,
+        customName: !shouldSubset ? inspection.postscriptName : undefined,
       });
       const entry: FontCacheEntry = { pdfFont, warning: resolved.warning };
       cache.set(key, entry);
@@ -463,6 +493,7 @@ export async function runBulkExportCore(params: CoreBulkExportParams): Promise<{
       onProgress({ ...progress });
     }
 
+    ensureFontFile2Length1(combinedDoc);
     const pdfBytes = await combinedDoc.save();
     progress.status = 'completed';
     progress.currentLabel = 'Completed';
@@ -519,6 +550,7 @@ export async function runBulkExportCore(params: CoreBulkExportParams): Promise<{
         lookupFontBytes,
       );
 
+      ensureFontFile2Length1(doc);
       const bytes = await doc.save();
       zip.file(filename, bytes);
       if (targetIndices.length === 1) {
