@@ -18,6 +18,57 @@ export const SYSTEM_FONT_NAMES = [
   'Segoe UI',
 ] as const;
 
+const BUNDLED_INTER_FILES = [
+  {
+    id: 'bundled_inter_regular',
+    url: '/fonts/Inter-Regular.ttf',
+    family: 'Inter',
+    fullName: 'Inter Regular',
+    style: 'Regular',
+    weight: 400,
+    italic: false,
+    postscriptName: 'Inter-Regular',
+  },
+  {
+    id: 'bundled_inter_bold',
+    url: '/fonts/Inter-Bold.ttf',
+    family: 'Inter',
+    fullName: 'Inter Bold',
+    style: 'Bold',
+    weight: 700,
+    italic: false,
+    postscriptName: 'Inter-Bold',
+  },
+  {
+    id: 'bundled_inter_italic',
+    url: '/fonts/Inter-Italic.ttf',
+    family: 'Inter',
+    fullName: 'Inter Italic',
+    style: 'Italic',
+    weight: 400,
+    italic: true,
+    postscriptName: 'Inter-Italic',
+  },
+  {
+    id: 'bundled_inter_bold_italic',
+    url: '/fonts/Inter-BoldItalic.ttf',
+    family: 'Inter',
+    fullName: 'Inter Bold Italic',
+    style: 'Bold Italic',
+    weight: 700,
+    italic: true,
+    postscriptName: 'Inter-BoldItalic',
+  },
+] as const;
+
+export function isInterFamilyOrOptical(name: string): boolean {
+  const n = name.trim().toLowerCase();
+  return (
+    n === 'inter' ||
+    /^inter[\s_-]*(\d+pt|variable|tight|display|text)/.test(n)
+  );
+}
+
 const SERIF_FAMILIES = new Set([
   'georgia',
   'times new roman',
@@ -57,6 +108,8 @@ export interface FontEmbeddingInspection {
   styleName?: string;
   postscriptName?: string;
   isCFF?: boolean;
+  isVariable?: boolean;
+  isWoff?: boolean;
   fsType?: number;
 }
 
@@ -70,6 +123,16 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sfVersion = view.getUint32(0, false);
+
+  if (sfVersion === 0x774f4646 || sfVersion === 0x774f4632) {
+    return {
+      embeddable: false,
+      isWoff: true,
+      warning:
+        'WOFF/WOFF2 web fonts cannot be embedded in PDFs. Please use a static TTF or OTF file.',
+    };
+  }
+
   const isValidSfnt =
     sfVersion === 0x00010000 || // TrueType
     sfVersion === 0x4f54544f || // OTTO (CFF OpenType)
@@ -78,7 +141,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
   if (!isValidSfnt) {
     return {
       embeddable: false,
-      warning: 'Unsupported font container (expected TTF or OTF).',
+      warning: 'Unsupported font container (expected static TTF or OTF).',
     };
   }
 
@@ -88,6 +151,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
   let nameOffset = 0;
   let nameLength = 0;
   let hasCffTable = false;
+  let hasFvarTable = false;
 
   for (let i = 0; i < numTables; i++) {
     const rec = 12 + i * 16;
@@ -108,10 +172,13 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
       nameLength = length;
     } else if (tag === 'CFF ' || tag === 'CFF2') {
       hasCffTable = true;
+    } else if (tag === 'fvar' || tag === 'gvar') {
+      hasFvarTable = true;
     }
   }
 
   const isCFF = sfVersion === 0x4f54544f || hasCffTable;
+  const isVariable = hasFvarTable;
 
   let familyName: string | undefined;
   let styleName: string | undefined;
@@ -173,6 +240,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         styleName,
         postscriptName,
         isCFF,
+        isVariable,
         warning:
           'Font license restricts PDF embedding (OS/2 fsType Restricted License). A fallback PDF font will be used on export.',
       };
@@ -186,8 +254,23 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         styleName,
         postscriptName,
         isCFF,
+        isVariable,
         warning:
           'Font is marked bitmap-embedding only (OS/2 fsType 0x0200) and cannot be embedded as outlines in PDF.',
+      };
+    }
+
+    if (isVariable) {
+      return {
+        embeddable: true,
+        fsType,
+        familyName,
+        styleName,
+        postscriptName,
+        isCFF,
+        isVariable,
+        warning:
+          'Variable font detected (fvar/gvar). Use a static TTF font for best Adobe Acrobat compatibility.',
       };
     }
 
@@ -199,6 +282,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
         styleName,
         postscriptName,
         isCFF,
+        isVariable,
         warning:
           'Font disallows subsetting (full font will be embedded in PDF).',
       };
@@ -211,6 +295,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
       styleName,
       postscriptName,
       isCFF,
+      isVariable,
     };
   }
 
@@ -220,6 +305,7 @@ export function inspectFontEmbedding(bytes: Uint8Array): FontEmbeddingInspection
     styleName,
     postscriptName,
     isCFF,
+    isVariable,
   };
 }
 
@@ -262,9 +348,62 @@ export function getStandardPdfFallback(
 
 class FontRegistry {
   private customBytes = new Map<string, Uint8Array>();
+  private bundledEntries: FontEntry[] = [];
   private localHandles = new Map<string, LocalFontFaceHandle>();
   private localBytesCache = new Map<string, Uint8Array>();
   private loadedFaces = new Set<string>();
+
+  async loadBundledStaticInterFonts(): Promise<FontEntry[]> {
+    if (this.bundledEntries.length > 0) return this.bundledEntries;
+    if (typeof fetch === 'undefined') return [];
+
+    const entries: FontEntry[] = [];
+    for (const item of BUNDLED_INTER_FILES) {
+      try {
+        const res = await fetch(item.url);
+        if (!res.ok) continue;
+        const buffer = await res.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const inspection = inspectFontEmbedding(bytes);
+        if (!inspection.embeddable || inspection.isWoff) continue;
+
+        const entry: FontEntry = {
+          id: item.id,
+          family: item.family,
+          fullName: item.fullName,
+          style: item.style,
+          weight: item.weight,
+          italic: item.italic,
+          source: 'custom',
+          embeddable: true,
+          mimeType: 'font/ttf',
+          postscriptName: item.postscriptName,
+        };
+        this.customBytes.set(item.id, bytes);
+        await this.registerBrowserFontFace(entry, bytes);
+        entries.push(entry);
+      } catch {
+        // Skip if asset fetch unavailable
+      }
+    }
+
+    this.bundledEntries = entries;
+    return entries;
+  }
+
+  private async ensureBundledInterVariantBytes(
+    bold: boolean,
+    italic: boolean,
+  ): Promise<{ bytes?: Uint8Array; entry?: FontEntry }> {
+    await this.loadBundledStaticInterFonts();
+    const target =
+      BUNDLED_INTER_FILES.find(
+        (f) => (f.weight >= 700) === bold && f.italic === italic,
+      ) ?? BUNDLED_INTER_FILES[0];
+    const bytes = this.customBytes.get(target.id);
+    const entry = this.bundledEntries.find((e) => e.id === target.id);
+    return { bytes, entry };
+  }
 
   async loadPersistedCustomFonts(): Promise<FontEntry[]> {
     const stored = await listCustomFonts();
@@ -282,11 +421,32 @@ class FontRegistry {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
     const inspection = inspectFontEmbedding(bytes);
+    if (inspection.isWoff) {
+      throw new Error(
+        'WOFF/WOFF2 web fonts are not supported for PDF embedding. Please upload a static .ttf or .otf font file.',
+      );
+    }
+
     const baseName = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
     const family = inspection.familyName || baseName;
     const style = inspection.styleName || 'Regular';
     const isItalic = /italic|oblique/i.test(style);
     const weight = /bold/i.test(style) ? 700 : 400;
+
+    // If user uploads an optical-size/variable Inter font (e.g. Inter24pt-Bold), substitute static Inter TTF
+    if (
+      isInterFamilyOrOptical(family) &&
+      (inspection.isVariable || /24pt|18pt|28pt|variable/i.test(family + file.name))
+    ) {
+      const staticInter = await this.ensureBundledInterVariantBytes(
+        weight >= 600,
+        isItalic,
+      );
+      if (staticInter.bytes && staticInter.entry) {
+        return staticInter.entry;
+      }
+    }
+
     const id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     const entry: FontEntry = {
@@ -302,6 +462,7 @@ class FontRegistry {
       mimeType: file.name.toLowerCase().endsWith('.otf')
         ? 'font/otf'
         : 'font/ttf',
+      postscriptName: inspection.postscriptName,
     };
 
     this.customBytes.set(id, bytes);
@@ -397,9 +558,28 @@ class FontRegistry {
     italic: boolean,
     availableFonts: FontEntry[],
   ): Promise<{ bytes?: Uint8Array; entry?: FontEntry; warning?: string }> {
+    // Always resolve Inter / Inter 24pt / Inter Variable to our verified static Inter TTFs
+    if (isInterFamilyOrOptical(fontFamily)) {
+      const staticInter = await this.ensureBundledInterVariantBytes(bold, italic);
+      if (staticInter.bytes) {
+        return { bytes: staticInter.bytes, entry: staticInter.entry };
+      }
+    }
+
     if (fontId && this.customBytes.has(fontId)) {
       const entry = availableFonts.find((f) => f.id === fontId);
       const bytes = this.customBytes.get(fontId)!;
+      const inspection = inspectFontEmbedding(bytes);
+      if (
+        (entry && isInterFamilyOrOptical(entry.family)) ||
+        (inspection.postscriptName &&
+          isInterFamilyOrOptical(inspection.postscriptName))
+      ) {
+        const staticInter = await this.ensureBundledInterVariantBytes(bold, italic);
+        if (staticInter.bytes) {
+          return { bytes: staticInter.bytes, entry: staticInter.entry };
+        }
+      }
       if (entry && !entry.embeddable) {
         return { entry, warning: entry.embedWarning };
       }
@@ -443,6 +623,18 @@ class FontRegistry {
       }
       if (bytes) {
         const inspection = inspectFontEmbedding(bytes);
+        if (
+          inspection.postscriptName &&
+          isInterFamilyOrOptical(inspection.postscriptName)
+        ) {
+          const staticInter = await this.ensureBundledInterVariantBytes(
+            bold,
+            italic,
+          );
+          if (staticInter.bytes) {
+            return { bytes: staticInter.bytes, entry: staticInter.entry };
+          }
+        }
         if (!inspection.embeddable) {
           return { entry: localMatch, warning: inspection.warning };
         }

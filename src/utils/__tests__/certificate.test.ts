@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDict, PDFDocument, PDFName, PDFNumber, rgb, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   analyzeCsvDataset,
@@ -13,7 +15,11 @@ import {
   resolveLayerText,
 } from '../textUtils';
 import { computeFittedTextLayout } from '../textLayout';
-import { inspectFontEmbedding, getStandardSystemFontEntries } from '../fontManager';
+import {
+  inspectFontEmbedding,
+  getStandardSystemFontEntries,
+  isInterFamilyOrOptical,
+} from '../fontManager';
 import { createDefaultLayer } from '../templateManager';
 import {
   generateSingleCertificatePdf,
@@ -22,6 +28,7 @@ import {
 import {
   embedPreparedBackground,
   renderCertificatePageCore,
+  savePdfWithFontFix,
 } from '../pdfRendererCore';
 import fontkit from '@pdf-lib/fontkit';
 import type { CertificateTemplate, ExportSettings, RecipientOverridesMap } from '../../types';
@@ -343,5 +350,101 @@ describe('PDF export: individual, combined, ZIP & per-recipient overrides', () =
         customFilenamePattern: '',
       }),
     ).toBe('Muhammed_Ashad_CERT-2026-001.pdf');
+  });
+
+  it('embeds bundled static Inter-Bold.ttf with subset=false, clean BaseFont, and FontFile2 Length1', async () => {
+    const regularBytes = new Uint8Array(
+      readFileSync(resolve(process.cwd(), 'public/fonts/Inter-Regular.ttf')),
+    );
+    const boldBytes = new Uint8Array(
+      readFileSync(resolve(process.cwd(), 'public/fonts/Inter-Bold.ttf')),
+    );
+
+    const regInspect = inspectFontEmbedding(regularBytes);
+    const boldInspect = inspectFontEmbedding(boldBytes);
+    expect(regInspect.embeddable).toBe(true);
+    expect(regInspect.isVariable).toBe(false);
+    expect(regInspect.isCFF).toBe(false);
+    expect(boldInspect.embeddable).toBe(true);
+    expect(boldInspect.isVariable).toBe(false);
+    expect(boldInspect.isCFF).toBe(false);
+    expect(boldInspect.postscriptName).toBe('Inter-Bold');
+    expect(isInterFamilyOrOptical('Inter 24pt')).toBe(true);
+    expect(isInterFamilyOrOptical('Inter24pt-Bold')).toBe(true);
+
+    const tplBytes = await makeMinimalPdfBytes(842, 595);
+    const tpl: CertificateTemplate = {
+      id: 'tpl_inter',
+      name: 'Inter Test',
+      fileName: 't.pdf',
+      mimeType: 'application/pdf',
+      widthPt: 842,
+      heightPt: 595,
+      naturalWidth: 842,
+      naturalHeight: 595,
+      orientation: 'landscape',
+      isPlaceholder: false,
+      createdAt: 1,
+      updatedAt: 1,
+      layers: [
+        createDefaultLayer({
+          id: 'l_inter',
+          name: 'Recipient',
+          mode: 'dynamic',
+          text: '{{Name}}',
+          csvColumn: 'Name',
+          fontFamily: 'Inter',
+          bold: true,
+          fontWeight: 700,
+          fontSize: 36,
+          x: 80,
+          y: 220,
+          width: 682,
+          height: 60,
+        }),
+      ],
+    };
+
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const page = doc.addPage([842, 595]);
+    const bg = await embedPreparedBackground(doc, { kind: 'pdf', bytes: tplBytes });
+    await renderCertificatePageCore(
+      doc,
+      page,
+      tpl,
+      bg,
+      { Name: 'Muhammed Ashad' },
+      undefined,
+      new Map(),
+      getStandardSystemFontEntries(),
+      async () => ({ bytes: boldBytes }),
+    );
+    const outBytes = await savePdfWithFontFix(doc);
+
+    const loaded = await PDFDocument.load(outBytes);
+    let foundInterBoldDescriptor = false;
+    let length1Value = 0;
+
+    for (const [, obj] of loaded.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFDict)) continue;
+      if (obj.get(PDFName.of('Type'))?.toString() === '/FontDescriptor') {
+        const fontName = obj.get(PDFName.of('FontName'))?.toString();
+        if (fontName === '/Inter-Bold') {
+          foundInterBoldDescriptor = true;
+          const ff2Ref = obj.get(PDFName.of('FontFile2'));
+          const ff2 = ff2Ref ? loaded.context.lookup(ff2Ref) : undefined;
+          if (ff2 && 'dict' in ff2) {
+            const l1 = (ff2 as { dict: PDFDict }).dict.get(PDFName.of('Length1'));
+            if (l1 instanceof PDFNumber) {
+              length1Value = l1.asNumber();
+            }
+          }
+        }
+      }
+    }
+
+    expect(foundInterBoldDescriptor).toBe(true);
+    expect(length1Value).toBe(boldBytes.length);
   });
 });

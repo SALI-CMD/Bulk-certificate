@@ -202,8 +202,12 @@ export default function App() {
         }
 
         try {
-          const customFonts = await fontRegistry.loadPersistedCustomFonts();
+          const [bundledInter, customFonts] = await Promise.all([
+            fontRegistry.loadBundledStaticInterFonts(),
+            fontRegistry.loadPersistedCustomFonts(),
+          ]);
           let nextFonts: FontEntry[] = [
+            ...bundledInter,
             ...customFonts,
             ...getStandardSystemFontEntries(),
           ];
@@ -220,6 +224,7 @@ export default function App() {
               if (perm.state === 'granted') {
                 const localEntries = await fontRegistry.queryInstalledLocalFonts();
                 nextFonts = [
+                  ...bundledInter,
                   ...customFonts,
                   ...localEntries,
                   ...getStandardSystemFontEntries(),
@@ -914,12 +919,17 @@ export default function App() {
 
   // Font operations
   const handleRequestLocalFonts = async () => {
-    const localEntries = await fontRegistry.queryInstalledLocalFonts();
+    const [bundledInter, localEntries] = await Promise.all([
+      fontRegistry.loadBundledStaticInterFonts(),
+      fontRegistry.queryInstalledLocalFonts(),
+    ]);
     setLocalFontsLoaded(true);
     setFonts((prev) => {
-      const custom = prev.filter((f) => f.source === 'custom');
+      const custom = prev.filter(
+        (f) => f.source === 'custom' && !f.id.startsWith('bundled_'),
+      );
       const system = getStandardSystemFontEntries();
-      return [...custom, ...localEntries, ...system];
+      return [...bundledInter, ...custom, ...localEntries, ...system];
     });
     showToast(`Loaded ${localEntries.length} installed system font variants.`);
   };

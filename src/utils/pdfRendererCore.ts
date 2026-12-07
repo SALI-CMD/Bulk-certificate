@@ -6,6 +6,8 @@ import {
   PDFName,
   PDFNumber,
   PDFPage,
+  PDFRawStream,
+  decodePDFRawStream,
   degrees,
   rgb,
 } from 'pdf-lib';
@@ -53,23 +55,23 @@ interface FontCacheEntry {
   warning?: string;
 }
 
-export function ensureFontFile2Length1(pdfDoc: PDFDocument): void {
+export async function savePdfWithFontFix(
+  pdfDoc: PDFDocument,
+): Promise<Uint8Array> {
+  await pdfDoc.flush();
   for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFDict)) continue;
     const type = obj.get(PDFName.of('Type'));
     if (type?.toString() !== '/FontDescriptor') continue;
     const ff2Ref = obj.get(PDFName.of('FontFile2'));
     if (!ff2Ref) continue;
-    const ff2 = pdfDoc.context.lookup(ff2Ref) as
-      | { dict?: PDFDict; getUnencodedContents?: () => Uint8Array }
-      | undefined;
-    if (ff2?.dict && typeof ff2.getUnencodedContents === 'function') {
-      if (!ff2.dict.has(PDFName.of('Length1'))) {
-        const rawLen = ff2.getUnencodedContents().length;
-        ff2.dict.set(PDFName.of('Length1'), PDFNumber.of(rawLen));
-      }
+    const ff2 = pdfDoc.context.lookup(ff2Ref);
+    if (ff2 instanceof PDFRawStream && !ff2.dict.has(PDFName.of('Length1'))) {
+      const rawLen = decodePDFRawStream(ff2).decode().length;
+      ff2.dict.set(PDFName.of('Length1'), PDFNumber.of(rawLen));
     }
   }
+  return pdfDoc.save();
 }
 
 async function getOrEmbedFont(
@@ -493,8 +495,7 @@ export async function runBulkExportCore(params: CoreBulkExportParams): Promise<{
       onProgress({ ...progress });
     }
 
-    ensureFontFile2Length1(combinedDoc);
-    const pdfBytes = await combinedDoc.save();
+    const pdfBytes = await savePdfWithFontFix(combinedDoc);
     progress.status = 'completed';
     progress.currentLabel = 'Completed';
     progress.downloadFilename = 'All_Certificates.pdf';
@@ -550,8 +551,7 @@ export async function runBulkExportCore(params: CoreBulkExportParams): Promise<{
         lookupFontBytes,
       );
 
-      ensureFontFile2Length1(doc);
-      const bytes = await doc.save();
+      const bytes = await savePdfWithFontFix(doc);
       zip.file(filename, bytes);
       if (targetIndices.length === 1) {
         singleBytes = bytes;
