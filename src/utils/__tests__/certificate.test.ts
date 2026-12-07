@@ -1,0 +1,341 @@
+import { describe, expect, it } from 'vitest';
+import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import JSZip from 'jszip';
+import {
+  analyzeCsvDataset,
+  createSampleDataset,
+  parseCsvText,
+} from '../csvUtils';
+import { buildCertificateFilename } from '../filenameUtils';
+import {
+  applyTextTransform,
+  mergeLayerWithOverride,
+  resolveLayerText,
+} from '../textUtils';
+import { computeFittedTextLayout } from '../textLayout';
+import { inspectFontEmbedding, getStandardSystemFontEntries } from '../fontManager';
+import { createDefaultLayer } from '../templateManager';
+import {
+  generateSingleCertificatePdf,
+  runBulkCertificateExport,
+} from '../pdfExporter';
+import {
+  embedPreparedBackground,
+  renderCertificatePageCore,
+} from '../pdfRendererCore';
+import fontkit from '@pdf-lib/fontkit';
+import type { CertificateTemplate, ExportSettings, RecipientOverridesMap } from '../../types';
+
+// 1x1 white PNG
+const ONE_BY_ONE_PNG = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+  0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xff, 0xff, 0x3f,
+  0x00, 0x05, 0xfe, 0x02, 0xfe, 0xdc, 0xcc, 0x59, 0xe7, 0x00, 0x00, 0x00,
+  0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+async function makeMinimalPdfBytes(width = 842, height = 595): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([width, height]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  page.drawRectangle({ x: 20, y: 20, width: width - 40, height: height - 40, borderWidth: 1, borderColor: rgb(0, 0, 0) });
+  page.drawText('TEMPLATE', { x: 40, y: height - 50, size: 12, font });
+  return doc.save();
+}
+
+function makeFakeSfntWithFsType(fsType: number): Uint8Array {
+  // Minimal SFNT header (12 bytes) + 1 table record ('OS/2', 16 bytes) + OS/2 table (10 bytes)
+  const buf = new Uint8Array(12 + 16 + 10);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, 0x00010000, false); // TrueType sfVersion
+  view.setUint16(4, 1, false); // numTables = 1
+  // 'OS/2' tag
+  buf[12] = 0x4f;
+  buf[13] = 0x53;
+  buf[14] = 0x2f;
+  buf[15] = 0x32;
+  view.setUint32(12 + 8, 28, false); // offset
+  view.setUint32(12 + 12, 10, false); // length
+  view.setUint16(28 + 8, fsType, false); // fsType at OS/2 + 8
+  return buf;
+}
+
+describe('CSV parsing & diagnostics', () => {
+  it('parses UTF-8 Unicode characters and detects missing/duplicate entries', () => {
+    const csvText = [
+      '\uFEFFName,Course,Date,Certificate ID',
+      'Muhammed Ashad,Web Engineering,2026-12-01,CERT-01',
+      'José García-López,,2026-12-01,CERT-01',
+      'Muhammed Ashad,Web Engineering,2026-12-01,CERT-01',
+    ].join('\n');
+
+    const dataset = parseCsvText(csvText, 'test.csv');
+    expect(dataset.headers).toEqual(['Name', 'Course', 'Date', 'Certificate ID']);
+    expect(dataset.rows).toHaveLength(3);
+    expect(dataset.rows[1].data['Name']).toBe('José García-López');
+
+    const diag = analyzeCsvDataset(dataset);
+    expect(diag.missingCells).toHaveLength(1);
+    expect(diag.missingCells[0].column).toBe('Course');
+    expect(diag.duplicateRows).toEqual([0, 2]);
+    expect(diag.duplicateFieldValues.some((d) => d.column === 'Certificate ID')).toBe(true);
+  });
+});
+
+describe('Text transformation, dynamic mapping & auto-fit', () => {
+  it('applies text transforms and replaces dynamic placeholders', () => {
+    const layer = createDefaultLayer({
+      name: 'Recipient Name',
+      mode: 'dynamic',
+      text: 'Awarded to {{Name}}',
+      csvColumn: 'Name',
+      textTransform: 'titlecase',
+    });
+
+    expect(resolveLayerText(layer, { Name: 'muhammed ashad' })).toBe(
+      'Awarded To Muhammed Ashad',
+    );
+    expect(applyTextTransform('hello world. second sentence', 'sentencecase')).toBe(
+      'Hello world. Second sentence',
+    );
+    expect(applyTextTransform('hello', 'uppercase')).toBe('HELLO');
+  });
+
+  it('shrinks font size automatically when text is too long for text box', () => {
+    const layer = createDefaultLayer({
+      name: 'Name',
+      fontSize: 42,
+      minFontSize: 10,
+      width: 220,
+      height: 50,
+      autoFit: true,
+    });
+    const fakeMeasurer = {
+      measureTextWidth: (t: string, sz: number) => t.length * sz * 0.6,
+    };
+    const res = computeFittedTextLayout(
+      'Alexander Bartholomew Montgomery-Wellington III',
+      layer,
+      fakeMeasurer,
+    );
+    expect(res.fontSize).toBeLessThan(42);
+    expect(res.fontSize).toBeGreaterThanOrEqual(10);
+  });
+});
+
+describe('Automatic file naming & deduplication', () => {
+  it('formats and deduplicates filenames cleanly', () => {
+    const settings: ExportSettings = {
+      quality: 'high',
+      filenamePreset: '{Name}',
+      customFilenamePattern: '',
+    };
+    const used = new Set<string>();
+    expect(buildCertificateFilename({ Name: 'Muhammed Ashad' }, 0, settings, used)).toBe(
+      'Muhammed_Ashad.pdf',
+    );
+    expect(buildCertificateFilename({ Name: 'Fathima Naheeda' }, 1, settings, used)).toBe(
+      'Fathima_Naheeda.pdf',
+    );
+    expect(buildCertificateFilename({ Name: 'Muhammed Ashad' }, 2, settings, used)).toBe(
+      'Muhammed_Ashad_2.pdf',
+    );
+  });
+});
+
+describe('Font embedding permission inspection', () => {
+  it('flags restricted license fsType=0x0002 as non-embeddable', () => {
+    const restricted = inspectFontEmbedding(makeFakeSfntWithFsType(0x0002));
+    expect(restricted.embeddable).toBe(false);
+    expect(restricted.warning).toBeTruthy();
+
+    const editable = inspectFontEmbedding(makeFakeSfntWithFsType(0x0008));
+    expect(editable.embeddable).toBe(true);
+  });
+});
+
+describe('PDF export: individual, combined, ZIP & per-recipient overrides', () => {
+  it('generates valid single PDF, combined PDF, and bulk ZIP preserving dimensions & order', async () => {
+    const templateBytes = await makeMinimalPdfBytes(842, 595);
+    const template: CertificateTemplate = {
+      id: 'tpl_1',
+      name: 'Template 01',
+      fileName: 't1.pdf',
+      mimeType: 'application/pdf',
+      widthPt: 842,
+      heightPt: 595,
+      naturalWidth: 842,
+      naturalHeight: 595,
+      orientation: 'landscape',
+      isPlaceholder: true,
+      createdAt: 1,
+      updatedAt: 1,
+      layers: [
+        createDefaultLayer({
+          id: 'l_name',
+          name: 'Name',
+          mode: 'dynamic',
+          text: '{{Name}}',
+          csvColumn: 'Name',
+          fontFamily: 'Helvetica',
+          fontSize: 32,
+          x: 80,
+          y: 220,
+          width: 682,
+          height: 60,
+          autoFit: true,
+        }),
+      ],
+    };
+
+    const dataset = createSampleDataset();
+    const fonts = getStandardSystemFontEntries();
+    const overrides: RecipientOverridesMap = {
+      tpl_1: {
+        [dataset.rows[0].id]: {
+          l_name: { fontSize: 28, color: '#333333' },
+        },
+      },
+    };
+
+    // Verify per-recipient override does not affect row 1
+    const mergedRow0 = mergeLayerWithOverride(
+      template.layers[0],
+      overrides.tpl_1[dataset.rows[0].id]?.l_name,
+    );
+    const mergedRow1 = mergeLayerWithOverride(
+      template.layers[0],
+      overrides.tpl_1[dataset.rows[1].id]?.l_name,
+    );
+    expect(mergedRow0.fontSize).toBe(28);
+    expect(mergedRow1.fontSize).toBe(32);
+
+    // 1. Single PDF export
+    const single = await generateSingleCertificatePdf(
+      template,
+      templateBytes,
+      dataset.rows[0],
+      overrides,
+      fonts,
+      'high',
+    );
+    const loadedSingle = await PDFDocument.load(single.bytes);
+    expect(loadedSingle.getPageCount()).toBe(1);
+    expect(loadedSingle.getPage(0).getSize()).toEqual({ width: 842, height: 595 });
+
+    // 2. Combined PDF export
+    const controller = new AbortController();
+    const combinedRes = await runBulkCertificateExport({
+      mode: 'all-combined',
+      template,
+      templateBytes,
+      rows: dataset.rows,
+      overrides,
+      availableFonts: fonts,
+      exportSettings: {
+        quality: 'high',
+        filenamePreset: '{Name}',
+        customFilenamePattern: '',
+      },
+      onProgress: () => {},
+      signal: controller.signal,
+    });
+    expect(combinedRes.status).toBe('completed');
+    expect(combinedRes.completed).toBe(dataset.rows.length);
+    expect(combinedRes.downloadFilename).toBe('All_Certificates.pdf');
+    const combinedBuf = await combinedRes.downloadBlob!.arrayBuffer();
+    const loadedCombined = await PDFDocument.load(combinedBuf);
+    expect(loadedCombined.getPageCount()).toBe(dataset.rows.length);
+
+    // 3. Bulk ZIP export
+    const zipRes = await runBulkCertificateExport({
+      mode: 'all-zip',
+      template,
+      templateBytes,
+      rows: dataset.rows,
+      overrides,
+      availableFonts: fonts,
+      exportSettings: {
+        quality: 'medium',
+        filenamePreset: '{Name}',
+        customFilenamePattern: '',
+      },
+      onProgress: () => {},
+      signal: controller.signal,
+    });
+    expect(zipRes.status).toBe('completed');
+    expect(zipRes.downloadFilename).toBe('Bulk_Certificates.zip');
+    const zipBuf = await zipRes.downloadBlob!.arrayBuffer();
+    const loadedZip = await JSZip.loadAsync(zipBuf);
+    const filenames = Object.keys(loadedZip.files);
+    expect(filenames).toContain('Muhammed_Ashad.pdf');
+    expect(filenames).toContain('Fathima_Naheeda.pdf');
+    expect(filenames).toContain('Mohammed_Ali.pdf');
+    expect(filenames).toHaveLength(dataset.rows.length);
+  });
+
+  it('embeds PNG backgrounds and supports portrait dimensions and custom filename patterns', async () => {
+    const pngTemplate: CertificateTemplate = {
+      id: 'tpl_portrait',
+      name: 'Template 03',
+      fileName: 'bg.png',
+      mimeType: 'image/png',
+      widthPt: 595,
+      heightPt: 842,
+      naturalWidth: 1190,
+      naturalHeight: 1684,
+      orientation: 'portrait',
+      isPlaceholder: false,
+      createdAt: 1,
+      updatedAt: 1,
+      layers: [
+        createDefaultLayer({
+          id: 'l_course',
+          name: 'Course',
+          mode: 'dynamic',
+          text: '{{Course}}',
+          csvColumn: 'Course',
+          fontFamily: 'Times New Roman',
+          fontSize: 24,
+          x: 60,
+          y: 350,
+          width: 475,
+          height: 50,
+        }),
+      ],
+    };
+
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const page = doc.addPage([pngTemplate.widthPt, pngTemplate.heightPt]);
+    const bgRes = await embedPreparedBackground(doc, {
+      kind: 'png',
+      bytes: ONE_BY_ONE_PNG,
+    });
+    const dataset = createSampleDataset();
+    await renderCertificatePageCore(
+      doc,
+      page,
+      pngTemplate,
+      bgRes,
+      dataset.rows[0].data,
+      undefined,
+      new Map(),
+      getStandardSystemFontEntries(),
+      async () => ({}),
+    );
+    const outBytes = await doc.save();
+    const loaded = await PDFDocument.load(outBytes);
+    expect(loaded.getPage(0).getSize()).toEqual({ width: 595, height: 842 });
+
+    expect(
+      buildCertificateFilename(dataset.rows[0].data, 0, {
+        quality: 'high',
+        filenamePreset: '{Name}_{Certificate ID}',
+        customFilenamePattern: '',
+      }),
+    ).toBe('Muhammed_Ashad_CERT-2026-001.pdf');
+  });
+});
