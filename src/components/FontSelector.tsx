@@ -221,13 +221,34 @@ export function FontSelector({
       )}
 
       {error && (
-        <div className="p-1.5 text-[11px] rounded border border-neutral-400 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200">
+        <div className="p-2 text-[11px] rounded-lg border border-neutral-400 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200">
           {error}
         </div>
       )}
 
+      {localFontsSupported &&
+        !localFontsLoaded &&
+        currentEntry?.source === 'system' &&
+        !['helvetica', 'times new roman', 'courier'].includes(
+          selectedFamily.toLowerCase(),
+        ) && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleLocalFonts}
+            className="w-full p-2 text-left text-[11px] leading-snug rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300"
+          >
+            <span className="font-medium text-neutral-900 dark:text-neutral-100">
+              {busy ? 'Loading system fonts...' : 'Embed exact system font in PDF'}
+            </span>
+            <span className="block text-[10px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+              Click to grant browser Local Font Access for {selectedFamily}, or upload a TTF/OTF file.
+            </span>
+          </button>
+        )}
+
       {currentEntry && (!currentEntry.embeddable || currentEntry.embedWarning) && (
-        <div className="p-1.5 text-[10px] leading-snug rounded border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300">
+        <div className="p-2 text-[10px] leading-snug rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300">
           {currentEntry.embedWarning}
         </div>
       )}

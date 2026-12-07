@@ -203,8 +203,36 @@ export default function App() {
 
         try {
           const customFonts = await fontRegistry.loadPersistedCustomFonts();
-          if (!cancelled && customFonts.length > 0) {
-            setFonts([...customFonts, ...getStandardSystemFontEntries()]);
+          let nextFonts: FontEntry[] = [
+            ...customFonts,
+            ...getStandardSystemFontEntries(),
+          ];
+
+          if (
+            fontRegistry.isLocalFontAccessSupported() &&
+            typeof navigator !== 'undefined' &&
+            navigator.permissions?.query
+          ) {
+            try {
+              const perm = await navigator.permissions.query({
+                name: 'local-fonts' as PermissionName,
+              });
+              if (perm.state === 'granted') {
+                const localEntries = await fontRegistry.queryInstalledLocalFonts();
+                nextFonts = [
+                  ...customFonts,
+                  ...localEntries,
+                  ...getStandardSystemFontEntries(),
+                ];
+                if (!cancelled) setLocalFontsLoaded(true);
+              }
+            } catch {
+              // Ignore permissions query unsupported
+            }
+          }
+
+          if (!cancelled) {
+            setFonts(nextFonts);
           }
         } catch {
           // Ignore font load error
@@ -896,6 +924,24 @@ export default function App() {
     showToast(`Loaded ${localEntries.length} installed system font variants.`);
   };
 
+  const inspectFontIfLocal = useCallback(async (fontId: string | null) => {
+    if (!fontId || !fontId.startsWith('local_')) return;
+    try {
+      const res = await fontRegistry.inspectLocalFontById(fontId);
+      if (!res.embeddable || res.warning) {
+        setFonts((prev) =>
+          prev.map((f) =>
+            f.id === fontId
+              ? { ...f, embeddable: res.embeddable, embedWarning: res.warning }
+              : f,
+          ),
+        );
+      }
+    } catch {
+      // Ignore inspection error
+    }
+  }, []);
+
   const handleUploadFontFile = async (file: File) => {
     const entry = await fontRegistry.registerCustomFontFile(file);
     setFonts((prev) => [entry, ...prev]);
@@ -1434,7 +1480,12 @@ export default function App() {
           snapToGuides={project.snapToGuides}
           onChangeEditScope={setEditScope}
           onResetRecipientOverride={handleResetRecipientOverride}
-          onUpdateLayer={(id, patch) => updateLayer(id, patch)}
+          onUpdateLayer={(id, patch) => {
+            updateLayer(id, patch);
+            if (patch.fontId) {
+              void inspectFontIfLocal(patch.fontId);
+            }
+          }}
           onResetLayerPosition={handleResetLayerPosition}
           onCenterLayer={handleCenterLayer}
           onDuplicateLayer={handleDuplicateLayer}

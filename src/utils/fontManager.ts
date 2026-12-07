@@ -209,9 +209,7 @@ export function getStandardSystemFontEntries(): FontEntry[] {
     weight: 400,
     italic: false,
     source: 'system',
-    embeddable: false,
-    embedWarning:
-      'System font without embedded TTF/OTF data. Grant Local Font Access or upload a TTF/OTF file to embed exact glyphs in PDF; otherwise a standard PDF font fallback is used.',
+    embeddable: true,
   }));
 }
 
@@ -326,6 +324,12 @@ class FontRegistry {
     }
 
     const handles = await window.queryLocalFonts();
+    if (!handles || handles.length === 0) {
+      throw new Error(
+        'System font access was denied or no local fonts were returned. Allow font access in browser site settings or upload a TTF/OTF file.',
+      );
+    }
+
     const entries: FontEntry[] = [];
     const seen = new Set<string>();
 
@@ -429,9 +433,25 @@ class FontRegistry {
 
     return {
       entry: sysMatch,
-      warning:
-        sysMatch?.embedWarning ??
-        `Font "${fontFamily}" has no loaded TTF/OTF binary; PDF export uses a standard fallback font.`,
+      warning: sysMatch?.embedWarning,
+    };
+  }
+
+  async inspectLocalFontById(
+    fontId: string,
+  ): Promise<{ embeddable: boolean; warning?: string }> {
+    let bytes = this.localBytesCache.get(fontId);
+    if (!bytes) {
+      const handle = this.localHandles.get(fontId);
+      if (!handle) return { embeddable: true };
+      const blob = await handle.blob();
+      bytes = new Uint8Array(await blob.arrayBuffer());
+      this.localBytesCache.set(fontId, bytes);
+    }
+    const inspection = inspectFontEmbedding(bytes);
+    return {
+      embeddable: inspection.embeddable,
+      warning: inspection.warning,
     };
   }
 
