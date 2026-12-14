@@ -51,25 +51,45 @@ export function resolveRowValue(
 export function resolveLayerText(
   layer: TextLayer,
   rowData?: Record<string, string>,
+  manualData?: Record<string, string>,
 ): string {
   let raw = layer.text ?? '';
   const hasPlaceholders = /\{\{[^}]+\}\}/.test(raw);
 
-  if (layer.mode === 'dynamic') {
-    if (hasPlaceholders) {
+  if (rowData) {
+    if (layer.mode === 'dynamic') {
+      if (hasPlaceholders) {
+        raw = raw.replace(/\{\{([^}]+)\}\}/g, (_match, col: string) => {
+          return resolveRowValue(rowData, col);
+        });
+      } else if (layer.csvColumn) {
+        raw = resolveRowValue(rowData, layer.csvColumn);
+      }
+    } else if (hasPlaceholders) {
       raw = raw.replace(/\{\{([^}]+)\}\}/g, (_match, col: string) => {
-        const val = resolveRowValue(rowData, col);
-        return rowData ? val : `{{${col.trim()}}}`;
+        return resolveRowValue(rowData, col);
       });
-    } else if (layer.csvColumn) {
-      raw = rowData
-        ? resolveRowValue(rowData, layer.csvColumn)
-        : `{{${layer.csvColumn}}}`;
     }
-  } else if (hasPlaceholders && rowData) {
-    raw = raw.replace(/\{\{([^}]+)\}\}/g, (_match, col: string) => {
-      return resolveRowValue(rowData, col);
-    });
+  } else {
+    // Manual mode (no CSV loaded)
+    if (layer.manualText !== undefined) {
+      raw = layer.manualText;
+    } else if (layer.mode === 'dynamic') {
+      if (hasPlaceholders) {
+        raw = raw.replace(/\{\{([^}]+)\}\}/g, (_match, col: string) => {
+          const val = resolveRowValue(manualData, col);
+          return val.length > 0 ? val : `{{${col.trim()}}}`;
+        });
+      } else if (layer.csvColumn) {
+        const val = resolveRowValue(manualData, layer.csvColumn);
+        raw = val.length > 0 ? val : `{{${layer.csvColumn}}}`;
+      }
+    } else if (hasPlaceholders && manualData) {
+      raw = raw.replace(/\{\{([^}]+)\}\}/g, (_match, col: string) => {
+        const val = resolveRowValue(manualData, col);
+        return val.length > 0 ? val : `{{${col.trim()}}}`;
+      });
+    }
   }
 
   return applyTextTransform(raw, layer.textTransform);

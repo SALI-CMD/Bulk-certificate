@@ -173,10 +173,11 @@ async function collectFontBytesForWorker(
 export async function generateSingleCertificatePdf(
   template: CertificateTemplate,
   templateBytes: Uint8Array,
-  row: CsvRow,
+  row: CsvRow | undefined,
   overrides: RecipientOverridesMap,
   availableFonts: FontEntry[],
   quality: ExportQuality,
+  manualData?: Record<string, string>,
 ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
@@ -184,18 +185,19 @@ export async function generateSingleCertificatePdf(
   const preparedBg = await prepareBackgroundInput(template, templateBytes, quality);
   const bgRes = await embedPreparedBackground(pdfDoc, preparedBg);
   const fontCache = new Map();
-  const rowOverrides = overrides[template.id]?.[row.id];
+  const rowOverrides = row ? overrides[template.id]?.[row.id] : undefined;
 
   const warnings = await renderCertificatePageCore(
     pdfDoc,
     page,
     template,
     bgRes,
-    row.data,
+    row?.data,
     rowOverrides,
     fontCache,
     availableFonts,
     createMainThreadFontLookup(),
+    manualData,
   );
 
   return { bytes: await savePdfWithFontFix(pdfDoc), warnings };

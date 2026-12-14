@@ -6,7 +6,7 @@ import type {
   TextTransform,
   VerticalAlign,
 } from '../types';
-import { hexToRgb, rgbToHex } from '../utils/textUtils';
+import { hexToRgb, resolveRowValue, rgbToHex } from '../utils/textUtils';
 import { FontSelector } from './FontSelector';
 
 interface RightPanelProps {
@@ -16,6 +16,7 @@ interface RightPanelProps {
   csvHeaders: string[];
   hasRecipient: boolean;
   recipientLabel: string;
+  manualData?: Record<string, string>;
   editScope: 'template' | 'recipient';
   hasRecipientOverrideForLayer: boolean;
   fonts: FontEntry[];
@@ -29,6 +30,7 @@ interface RightPanelProps {
   onChangeEditScope: (scope: 'template' | 'recipient') => void;
   onResetRecipientOverride: (layerId: string) => void;
   onUpdateLayer: (layerId: string, patch: Partial<TextLayer>) => void;
+  onUpdateManualLayerValue: (layerId: string, value: string) => void;
   onResetLayerPosition: (layerId: string) => void;
   onCenterLayer: (layerId: string, axis: 'x' | 'y') => void;
   onDuplicateLayer: (layerId: string) => void;
@@ -54,6 +56,7 @@ export function RightPanel({
   csvHeaders,
   hasRecipient,
   recipientLabel,
+  manualData,
   editScope,
   hasRecipientOverrideForLayer,
   fonts,
@@ -67,6 +70,7 @@ export function RightPanel({
   onChangeEditScope,
   onResetRecipientOverride,
   onUpdateLayer,
+  onUpdateManualLayerValue,
   onResetLayerPosition,
   onCenterLayer,
   onDuplicateLayer,
@@ -90,6 +94,46 @@ export function RightPanel({
           'w-full lg:w-[320px] xl:w-[336px] shrink-0 lg:border-l border-neutral-200/90 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-950 p-3.5 overflow-y-auto flex flex-col gap-3'
         }
       >
+        {!hasRecipient && template.layers.some((l) => l.mode === 'dynamic') && (
+          <div className="p-3.5 rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-sm">
+            <h2 className="text-xs font-semibold text-neutral-950 dark:text-neutral-50">
+              Manual Certificate Details
+            </h2>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 mb-3">
+              Enter details below or double-click any text directly on the
+              canvas.
+            </p>
+            <div className="flex flex-col gap-2.5">
+              {template.layers
+                .filter((l) => l.mode === 'dynamic' && l.visible)
+                .map((dynLayer) => {
+                  const currentManualVal =
+                    dynLayer.manualText !== undefined
+                      ? dynLayer.manualText
+                      : dynLayer.csvColumn
+                        ? resolveRowValue(manualData, dynLayer.csvColumn)
+                        : '';
+                  return (
+                    <label key={dynLayer.id} className="flex flex-col gap-1">
+                      <span className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                        {dynLayer.name}
+                      </span>
+                      <input
+                        type="text"
+                        value={currentManualVal}
+                        onChange={(e) =>
+                          onUpdateManualLayerValue(dynLayer.id, e.target.value)
+                        }
+                        placeholder={`Enter ${dynLayer.name.toLowerCase()}...`}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-neutral-950 dark:text-neutral-50"
+                      />
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
         <div className="p-3.5 rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-sm">
           <h2 className="text-xs font-semibold text-neutral-950 dark:text-neutral-50">
             Canvas &amp; Template Overview
@@ -373,6 +417,29 @@ export function RightPanel({
             Dynamic Field
           </button>
         </div>
+
+        {!hasRecipient && layer.mode === 'dynamic' && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+              Manual Value (No CSV)
+            </span>
+            <input
+              type="text"
+              value={
+                layer.manualText !== undefined
+                  ? layer.manualText
+                  : layer.csvColumn
+                    ? resolveRowValue(manualData, layer.csvColumn)
+                    : ''
+              }
+              onChange={(e) =>
+                onUpdateManualLayerValue(layer.id, e.target.value)
+              }
+              placeholder={`Enter ${layer.name.toLowerCase()}...`}
+              className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-neutral-950 dark:text-neutral-50"
+            />
+          </label>
+        )}
 
         {layer.mode === 'dynamic' && (
           <label className="flex flex-col gap-1">

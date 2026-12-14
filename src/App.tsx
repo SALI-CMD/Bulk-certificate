@@ -3,6 +3,7 @@ import type {
   CertificateTemplate,
   CsvDataset,
   ExportMode,
+  ExportQuality,
   ExportSettings,
   FontEntry,
   GenerationProgress,
@@ -34,7 +35,7 @@ import {
   getStandardSystemFontEntries,
 } from './utils/fontManager';
 import { mergeLayerWithOverride } from './utils/textUtils';
-import { buildCertificateFilename } from './utils/filenameUtils';
+import { buildCurrentCertificateFilename } from './utils/filenameUtils';
 import {
   generateSingleCertificatePdf,
   runBulkCertificateExport,
@@ -45,6 +46,7 @@ import { LeftPanel, type LeftPanelTab } from './components/LeftPanel';
 import { CertificateCanvas } from './components/CertificateCanvas';
 import { RightPanel } from './components/RightPanel';
 import { BottomBar } from './components/BottomBar';
+import { CurrentPdfModal } from './components/CurrentPdfModal';
 import { ExportModal } from './components/ExportModal';
 import { ProgressModal } from './components/ProgressModal';
 import { ProjectModal } from './components/ProjectModal';
@@ -77,6 +79,7 @@ function createProjectRecord(
     activeTemplateId: templates[0]?.id ?? '',
     templates,
     csv,
+    manualData: {},
     recipientOverrides: {},
     exportSettings: { ...DEFAULT_EXPORT_SETTINGS },
     showRulers: true,
@@ -123,6 +126,7 @@ export default function App() {
   const [fullscreen, setFullscreen] = useState(false);
 
   // Modals & Progress
+  const [currentPdfModalOpen, setCurrentPdfModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
@@ -973,9 +977,155 @@ export default function App() {
     setFonts((prev) => prev.filter((f) => f.id !== id));
   };
 
+  const handleUpdateManualLayerValue = useCallback(
+    (layerId: string, value: string) => {
+      setProject((curr) => {
+        if (!curr) return curr;
+        const tplId = curr.activeTemplateId;
+        const targetTpl = curr.templates.find((t) => t.id === tplId);
+        const targetLayer = targetTpl?.layers.find((l) => l.id === layerId);
+        const nextManualData = { ...(curr.manualData ?? {}) };
+        if (targetLayer?.csvColumn) {
+          nextManualData[targetLayer.csvColumn] = value;
+        }
+        return {
+          ...curr,
+          manualData: nextManualData,
+          templates: curr.templates.map((tpl) => {
+            if (tpl.id !== tplId) return tpl;
+            return {
+              ...tpl,
+              updatedAt: Date.now(),
+              layers: tpl.layers.map((l) =>
+                l.id === layerId ? { ...l, manualText: value } : l,
+              ),
+            };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
+  const handleCommitLayerTextChange = useCallback(
+    (layerId: string, newText: string) => {
+      setProject((curr) => {
+        if (!curr) return curr;
+        const tplId = curr.activeTemplateId;
+        const tpl = curr.templates.find((t) => t.id === tplId);
+        const layer = tpl?.layers.find((l) => l.id === layerId);
+        if (!layer) return curr;
+
+        const currRow =
+          curr.csv.rows.length > 0
+            ? curr.csv.rows[
+                Math.max(
+                  0,
+                  Math.min(activeRecipientIndex, curr.csv.rows.length - 1),
+                )
+              ]
+            : undefined;
+
+        if (!currRow) {
+          // Manual (no-CSV) editing directly on the canvas
+          if (layer.mode === 'static') {
+            return {
+              ...curr,
+              templates: curr.templates.map((t) =>
+                t.id === tplId
+                  ? {
+                      ...t,
+                      updatedAt: Date.now(),
+                      layers: t.layers.map((l) =>
+                        l.id === layerId ? { ...l, text: newText } : l,
+                      ),
+                    }
+                  : t,
+              ),
+            };
+          }
+          const nextManualData = { ...(curr.manualData ?? {}) };
+          if (layer.csvColumn) {
+            nextManualData[layer.csvColumn] = newText;
+          }
+          return {
+            ...curr,
+            manualData: nextManualData,
+            templates: curr.templates.map((t) =>
+              t.id === tplId
+                ? {
+                    ...t,
+                    updatedAt: Date.now(),
+                    layers: t.layers.map((l) =>
+                      l.id === layerId ? { ...l, manualText: newText } : l,
+                    ),
+                  }
+                : t,
+            ),
+          };
+        }
+
+        // CSV row active
+        if (layer.mode === 'static') {
+          return {
+            ...curr,
+            templates: curr.templates.map((t) =>
+              t.id === tplId
+                ? {
+                    ...t,
+                    updatedAt: Date.now(),
+                    layers: t.layers.map((l) =>
+                      l.id === layerId ? { ...l, text: newText } : l,
+                    ),
+                  }
+                : t,
+            ),
+          };
+        }
+
+        if (
+          layer.csvColumn &&
+          layer.text.trim() === `{{${layer.csvColumn}}}`
+        ) {
+          return {
+            ...curr,
+            csv: {
+              ...curr.csv,
+              rows: curr.csv.rows.map((r) =>
+                r.id === currRow.id
+                  ? { ...r, data: { ...r.data, [layer.csvColumn!]: newText } }
+                  : r,
+              ),
+            },
+          };
+        }
+
+        const tplOverrides = { ...(curr.recipientOverrides[tplId] ?? {}) };
+        const rowOverrides = { ...(tplOverrides[currRow.id] ?? {}) };
+        rowOverrides[layerId] = {
+          ...(rowOverrides[layerId] ?? {}),
+          mode: 'static',
+          text: newText,
+        };
+        tplOverrides[currRow.id] = rowOverrides;
+        return {
+          ...curr,
+          recipientOverrides: {
+            ...curr.recipientOverrides,
+            [tplId]: tplOverrides,
+          },
+        };
+      });
+    },
+    [activeRecipientIndex],
+  );
+
   // Export actions
-  const handleExportCurrent = async () => {
-    if (!project || !activeTemplate || !activeRow) return;
+  const handleDownloadCurrentPdf = async (
+    filename: string,
+    quality: ExportQuality,
+  ) => {
+    if (!project || !activeTemplate) return;
     const bytes = templateBytesMap[activeTemplate.id];
     if (!bytes) {
       showToast('Template binary is missing. Re-upload the template.');
@@ -987,16 +1137,15 @@ export default function App() {
       activeRow,
       project.recipientOverrides,
       fonts,
-      project.exportSettings.quality,
+      quality,
+      project.manualData,
     );
-    const filename = buildCertificateFilename(
-      activeRow.data,
-      activeRecipientIndex,
-      project.exportSettings,
-    );
+    const finalName = filename.trim().toLowerCase().endsWith('.pdf')
+      ? filename.trim()
+      : `${filename.trim() || 'Certificate'}.pdf`;
     triggerBlobDownload(
       new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' }),
-      filename,
+      finalName,
     );
     if (warnings.length > 0) {
       showToast(warnings[0]);
@@ -1011,7 +1160,7 @@ export default function App() {
     setExportModalOpen(false);
 
     if (mode === 'current') {
-      await handleExportCurrent();
+      setCurrentPdfModalOpen(true);
       return;
     }
 
@@ -1310,6 +1459,7 @@ export default function App() {
         theme={theme}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
+        hasTemplate={Boolean(activeTemplate)}
         hasRecipients={project.csv.rows.length > 0}
         selectedCount={selectedCount}
         onToggleTheme={() =>
@@ -1319,7 +1469,7 @@ export default function App() {
         onRedo={handleRedo}
         onOpenProjects={() => setProjectModalOpen(true)}
         onSaveProject={() => void handleSaveCurrentNow()}
-        onExportCurrent={() => void handleExportCurrent()}
+        onExportCurrent={() => setCurrentPdfModalOpen(true)}
         onOpenExportModal={() => setExportModalOpen(true)}
       />
 
@@ -1431,6 +1581,7 @@ export default function App() {
           previewDataUrl={previewsMap[activeTemplate.id]}
           layers={effectiveLayers}
           rowData={activeRow?.data}
+          manualData={project.manualData}
           selectedLayerId={selectedLayerId}
           zoom={zoom}
           fitMode={fitMode}
@@ -1443,6 +1594,7 @@ export default function App() {
           onComputedFitZoom={(z) => setZoom(z)}
           onSelectLayer={setSelectedLayerId}
           onCommitLayerMoveOrResize={(id, patch) => updateLayer(id, patch)}
+          onCommitLayerTextChange={handleCommitLayerTextChange}
           onExitFullscreen={() => setFullscreen(false)}
           onPrevRecipient={() =>
             setActiveRecipientIndex((i) => Math.max(0, i - 1))
@@ -1474,6 +1626,7 @@ export default function App() {
           csvHeaders={project.csv.headers}
           hasRecipient={Boolean(activeRow)}
           recipientLabel={recipientLabel}
+          manualData={project.manualData}
           editScope={editScope}
           hasRecipientOverrideForLayer={
             selectedEffectiveLayer
@@ -1496,6 +1649,7 @@ export default function App() {
               void inspectFontIfLocal(patch.fontId);
             }
           }}
+          onUpdateManualLayerValue={handleUpdateManualLayerValue}
           onResetLayerPosition={handleResetLayerPosition}
           onCenterLayer={handleCenterLayer}
           onDuplicateLayer={handleDuplicateLayer}
@@ -1572,6 +1726,32 @@ export default function App() {
           }
         />
       </div>
+
+      <CurrentPdfModal
+        open={currentPdfModalOpen}
+        template={activeTemplate}
+        templateBytes={templateBytesMap[activeTemplate.id]}
+        defaultFilename={buildCurrentCertificateFilename(
+          effectiveLayers,
+          activeRow?.data,
+          project.manualData,
+          project.exportSettings,
+          activeRecipientIndex,
+        )}
+        quality={project.exportSettings.quality}
+        onChangeQuality={(quality) =>
+          setProject((curr) =>
+            curr
+              ? {
+                  ...curr,
+                  exportSettings: { ...curr.exportSettings, quality },
+                }
+              : curr,
+          )
+        }
+        onDownload={handleDownloadCurrentPdf}
+        onClose={() => setCurrentPdfModalOpen(false)}
+      />
 
       <ExportModal
         open={exportModalOpen}

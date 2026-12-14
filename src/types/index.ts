@@ -21,6 +21,7 @@ export interface TextLayer {
   name: string;
   mode: TextLayerMode;
   text: string;
+  manualText?: string;
   csvColumn: string | null;
   fontFamily: string;
   fontId: string | null;
@@ -143,6 +144,7 @@ export interface ProjectData {
   activeTemplateId: string;
   templates: CertificateTemplate[];
   csv: CsvDataset;
+  manualData?: Record<string, string>;
   recipientOverrides: RecipientOverridesMap;
   exportSettings: ExportSettings;
   showRulers: boolean;

@@ -1,5 +1,5 @@
-import type { ExportSettings } from '../types';
-import { resolveRowValue } from './textUtils';
+import type { ExportSettings, TextLayer } from '../types';
+import { resolveLayerText, resolveRowValue } from './textUtils';
 
 const INVALID_FILENAME_CHARS = /[\\/:*?"<>|\x00-\x1F]/g;
 
@@ -51,4 +51,45 @@ export function buildCertificateFilename(
   }
 
   return candidate;
+}
+
+export function buildCurrentCertificateFilename(
+  layers: TextLayer[],
+  rowData: Record<string, string> | undefined,
+  manualData: Record<string, string> | undefined,
+  settings: ExportSettings,
+  rowIndex = 0,
+): string {
+  if (rowData) {
+    const pattern = getPatternTemplate(settings);
+    const interpolated = pattern.replace(/\{([^}]+)\}/g, (_m, col: string) => {
+      return resolveRowValue(rowData, col);
+    });
+    const base =
+      sanitizeFilenameSegment(interpolated) ||
+      sanitizeFilenameSegment(resolveRowValue(rowData, 'Name'));
+    return base ? `${base}.pdf` : 'Certificate.pdf';
+  }
+
+  const manualNameValue = resolveRowValue(manualData, 'Name').trim();
+  if (manualNameValue) {
+    const clean = sanitizeFilenameSegment(manualNameValue);
+    if (clean) return `${clean}.pdf`;
+  }
+
+  const nameLayer =
+    layers.find((l) => l.csvColumn?.trim().toLowerCase() === 'name') ??
+    layers.find((l) => /\{\{\s*name\s*\}\}/i.test(l.text)) ??
+    layers.find((l) => /\bname\b/i.test(l.name));
+
+  if (nameLayer) {
+    const resolved = resolveLayerText(nameLayer, undefined, manualData).trim();
+    if (resolved && !/^\{\{.*\}\}$/.test(resolved)) {
+      const clean = sanitizeFilenameSegment(resolved);
+      if (clean) return `${clean}.pdf`;
+    }
+  }
+
+  void rowIndex;
+  return 'Certificate.pdf';
 }

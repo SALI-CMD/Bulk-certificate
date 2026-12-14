@@ -8,7 +8,10 @@ import {
   createSampleDataset,
   parseCsvText,
 } from '../csvUtils';
-import { buildCertificateFilename } from '../filenameUtils';
+import {
+  buildCertificateFilename,
+  buildCurrentCertificateFilename,
+} from '../filenameUtils';
 import {
   applyTextTransform,
   mergeLayerWithOverride,
@@ -446,5 +449,122 @@ describe('PDF export: individual, combined, ZIP & per-recipient overrides', () =
 
     expect(foundInterBoldDescriptor).toBe(true);
     expect(length1Value).toBe(boldBytes.length);
+  });
+
+  it('supports manual certificate PDF generation and filename resolution without CSV data', async () => {
+    const tplBytes = await makeMinimalPdfBytes(842, 595);
+    const tpl: CertificateTemplate = {
+      id: 'tpl_manual',
+      name: 'Manual Test',
+      fileName: 'm.pdf',
+      mimeType: 'application/pdf',
+      widthPt: 842,
+      heightPt: 595,
+      naturalWidth: 842,
+      naturalHeight: 595,
+      orientation: 'landscape',
+      isPlaceholder: true,
+      createdAt: 1,
+      updatedAt: 1,
+      layers: [
+        createDefaultLayer({
+          id: 'm_name',
+          name: 'Recipient Name',
+          mode: 'dynamic',
+          text: '{{Name}}',
+          csvColumn: 'Name',
+          manualText: 'FATHIMATHUL HIBA CK',
+          fontFamily: 'Helvetica',
+          fontSize: 34,
+          x: 80,
+          y: 220,
+          width: 682,
+          height: 60,
+        }),
+        createDefaultLayer({
+          id: 'm_course',
+          name: 'Course Title',
+          mode: 'dynamic',
+          text: '{{Course}}',
+          csvColumn: 'Course',
+          fontFamily: 'Helvetica',
+          fontSize: 20,
+          x: 80,
+          y: 300,
+          width: 682,
+          height: 40,
+        }),
+        createDefaultLayer({
+          id: 'm_static',
+          name: 'Header',
+          mode: 'static',
+          text: 'CERTIFICATE OF ACHIEVEMENT',
+          fontFamily: 'Helvetica',
+          fontSize: 14,
+          x: 80,
+          y: 90,
+          width: 682,
+          height: 24,
+        }),
+      ],
+    };
+
+    const manualData = {
+      Name: 'FATHIMATHUL HIBA CK',
+      Course: 'Financial Accounting & Power BI',
+    };
+
+    expect(resolveLayerText(tpl.layers[0], undefined, manualData)).toBe(
+      'FATHIMATHUL HIBA CK',
+    );
+    expect(resolveLayerText(tpl.layers[1], undefined, manualData)).toBe(
+      'Financial Accounting & Power BI',
+    );
+    expect(resolveLayerText(tpl.layers[2], undefined, manualData)).toBe(
+      'CERTIFICATE OF ACHIEVEMENT',
+    );
+
+    const settings: ExportSettings = {
+      quality: 'high',
+      filenamePreset: '{Name}',
+      customFilenamePattern: '',
+    };
+
+    expect(
+      buildCurrentCertificateFilename(
+        tpl.layers,
+        undefined,
+        manualData,
+        settings,
+      ),
+    ).toBe('FATHIMATHUL_HIBA_CK.pdf');
+
+    // Empty manual state falls back to Certificate.pdf
+    const emptyLayers = [
+      createDefaultLayer({
+        id: 'empty_name',
+        name: 'Recipient Name',
+        mode: 'dynamic',
+        text: '{{Name}}',
+        csvColumn: 'Name',
+      }),
+    ];
+    expect(
+      buildCurrentCertificateFilename(emptyLayers, undefined, {}, settings),
+    ).toBe('Certificate.pdf');
+
+    // Generate single PDF without any CSV row
+    const pdfRes = await generateSingleCertificatePdf(
+      tpl,
+      tplBytes,
+      undefined,
+      {},
+      getStandardSystemFontEntries(),
+      'high',
+      manualData,
+    );
+    const loadedPdf = await PDFDocument.load(pdfRes.bytes);
+    expect(loadedPdf.getPageCount()).toBe(1);
+    expect(loadedPdf.getPage(0).getSize()).toEqual({ width: 842, height: 595 });
   });
 });

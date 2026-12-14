@@ -6,6 +6,7 @@ interface TopBarProps {
   theme: ThemeMode;
   canUndo: boolean;
   canRedo: boolean;
+  hasTemplate: boolean;
   hasRecipients: boolean;
   selectedCount: number;
   onToggleTheme: () => void;
@@ -23,6 +24,7 @@ export function TopBar({
   theme,
   canUndo,
   canRedo,
+  hasTemplate,
   hasRecipients,
   selectedCount,
   onToggleTheme,
@@ -94,7 +96,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onExportCurrent}
-          disabled={!hasRecipients}
+          disabled={!hasTemplate}
           className="px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-neutral-50 dark:hover:bg-neutral-900 disabled:opacity-40 disabled:pointer-events-none text-neutral-900 dark:text-neutral-100 shadow-sm"
         >
           Current PDF
@@ -103,7 +105,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenExportModal}
-          disabled={!hasRecipients}
+          disabled={!hasTemplate || !hasRecipients || selectedCount === 0}
           className="px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-neutral-950 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200 disabled:opacity-40 disabled:pointer-events-none shadow-sm"
         >
           Bulk Export ({selectedCount})

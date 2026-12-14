@@ -17,6 +17,7 @@ interface CertificateCanvasProps {
   previewDataUrl: string | undefined;
   layers: TextLayer[];
   rowData: Record<string, string> | undefined;
+  manualData?: Record<string, string>;
   selectedLayerId: string | null;
   zoom: number;
   fitMode: boolean;
@@ -32,6 +33,7 @@ interface CertificateCanvasProps {
     layerId: string,
     patch: Partial<TextLayer>,
   ) => void;
+  onCommitLayerTextChange: (layerId: string, newText: string) => void;
   onExitFullscreen: () => void;
   onPrevRecipient: () => void;
   onNextRecipient: () => void;
@@ -74,6 +76,7 @@ export function CertificateCanvas({
   previewDataUrl,
   layers,
   rowData,
+  manualData,
   selectedLayerId,
   zoom,
   fitMode,
@@ -86,6 +89,7 @@ export function CertificateCanvas({
   onComputedFitZoom,
   onSelectLayer,
   onCommitLayerMoveOrResize,
+  onCommitLayerTextChange,
   onExitFullscreen,
   onPrevRecipient,
   onNextRecipient,
@@ -112,9 +116,13 @@ export function CertificateCanvas({
   onSelectLayerRef.current = onSelectLayer;
   const onCommitRef = useRef(onCommitLayerMoveOrResize);
   onCommitRef.current = onCommitLayerMoveOrResize;
+  const onCommitTextRef = useRef(onCommitLayerTextChange);
+  onCommitTextRef.current = onCommitLayerTextChange;
+  const editingLayerIdRef = useRef<string | null>(null);
 
   const [canvasTick, setCanvasTick] = useState(0);
   const [bgLoadedTick, setBgLoadedTick] = useState(0);
+  const [editExitTick, setEditExitTick] = useState(0);
 
   const computeAndReportFit = useCallback(() => {
     const container = containerRef.current;
@@ -315,7 +323,50 @@ export function CertificateCanvas({
       canvas.requestRenderAll();
     });
 
+    canvas.on('text:editing:entered', (opt) => {
+      const target = opt.target as StyledTextbox | undefined;
+      if (!target) return;
+      const meta = metaMapRef.current.get(target);
+      if (!meta) return;
+      editingLayerIdRef.current = meta.layerId;
+
+      if (/^\{\{[^}]+\}\}$/.test((target.text ?? '').trim())) {
+        target.selectAll();
+        canvas.requestRenderAll();
+      }
+
+      const ta = target.hiddenTextarea;
+      if (ta) {
+        const handleBlur = () => {
+          ta.removeEventListener('blur', handleBlur);
+          if (target.isEditing) {
+            target.exitEditing();
+          }
+        };
+        ta.addEventListener('blur', handleBlur);
+      }
+    });
+
+    canvas.on('text:changed', (opt) => {
+      const target = opt.target as StyledTextbox | undefined;
+      if (!target) return;
+      const meta = metaMapRef.current.get(target);
+      if (!meta) return;
+      onCommitTextRef.current(meta.layerId, target.text ?? '');
+    });
+
+    canvas.on('text:editing:exited', (opt) => {
+      const target = opt.target as StyledTextbox | undefined;
+      const meta = target ? metaMapRef.current.get(target) : undefined;
+      editingLayerIdRef.current = null;
+      if (target && meta) {
+        onCommitTextRef.current(meta.layerId, target.text ?? '');
+      }
+      setEditExitTick((t) => t + 1);
+    });
+
     return () => {
+      editingLayerIdRef.current = null;
       void canvas.dispose();
       fabricRef.current = null;
       bgImageRef.current = null;
@@ -371,6 +422,7 @@ export function CertificateCanvas({
   useEffect(() => {
     const canvas = fabricRef.current;
     if (!canvas) return;
+    if (editingLayerIdRef.current) return;
 
     syncingRef.current = true;
     const pixelW = Math.max(1, Math.round(template.widthPt * zoom));
@@ -397,7 +449,7 @@ export function CertificateCanvas({
     for (const layer of layers) {
       if (!layer.visible) continue;
 
-      const resolvedText = resolveLayerText(layer, rowData);
+      const resolvedText = resolveLayerText(layer, rowData, manualData);
       const fitted = computeFittedTextLayout(
         resolvedText || ' ',
         layer,
@@ -470,7 +522,8 @@ export function CertificateCanvas({
         transparentCorners: false,
       });
       tb.customWordSpacing = layer.wordSpacing || 0;
-      (tb as unknown as { editable: boolean }).editable = false;
+      (tb as unknown as { editable: boolean }).editable =
+        !fullscreen && !layer.locked;
 
       metaMapRef.current.set(tb, {
         layerId: layer.id,
@@ -499,10 +552,12 @@ export function CertificateCanvas({
     zoom,
     layers,
     rowData,
+    manualData,
     selectedLayerId,
     fullscreen,
     bgLoadedTick,
     canvasTick,
+    editExitTick,
   ]);
 
   const rulerTicksX = useMemo(() => {

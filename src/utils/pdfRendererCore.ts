@@ -283,11 +283,12 @@ export async function renderCertificatePageCore(
   backgroundResource:
     | { kind: 'pdf'; embeddedPage: Awaited<ReturnType<PDFDocument['embedPdf']>>[0] }
     | { kind: 'image'; embeddedImage: PDFImage },
-  rowData: Record<string, string>,
+  rowData: Record<string, string> | undefined,
   rowOverrides: Record<string, Partial<TextLayer>> | undefined,
   fontCache: Map<string, FontCacheEntry>,
   availableFonts: FontEntry[],
   lookupFontBytes: FontBytesLookup,
+  manualData?: Record<string, string>,
 ): Promise<string[]> {
   const warnings: string[] = [];
 
@@ -311,7 +312,7 @@ export async function renderCertificatePageCore(
     const layer = mergeLayerWithOverride(baseLayer, rowOverrides?.[baseLayer.id]);
     if (!layer.visible) continue;
 
-    const resolvedText = resolveLayerText(layer, rowData);
+    const resolvedText = resolveLayerText(layer, rowData, manualData);
     if (!resolvedText) continue;
 
     const { pdfFont, warning } = await getOrEmbedFont(
